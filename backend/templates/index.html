@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Traffic Management System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+
+<!-- ══ HEADER ══════════════════════════════════════════════════════════════ -->
+<header>
+  <div class="header-inner">
+    <div class="logo">
+      <span class="logo-icon">🚦</span>
+      <div>
+        <h1>AI Traffic Management</h1>
+        <p class="subtitle">Smart Adaptive Signal Control System</p>
+      </div>
+    </div>
+    <div class="badge">SIH Project</div>
+  </div>
+</header>
+
+<!-- ══ HERO ════════════════════════════════════════════════════════════════ -->
+<section class="hero">
+  <div class="hero-inner">
+    <h2>Optimize Traffic Flow with AI</h2>
+    <p>
+      Upload four traffic videos (one per lane) of an intersection.
+      Our system uses <strong>YOLOv4-tiny</strong> to count vehicles in each lane,
+      then a <strong>Genetic Algorithm</strong> computes optimal green-light durations
+      to minimise total intersection delay.
+    </p>
+    <div class="pill-row">
+      <span class="pill">YOLOv4-tiny Detection</span>
+      <span class="pill">Genetic Algorithm</span>
+      <span class="pill">Real-Time Video Feed</span>
+      <span class="pill">4-Way Intersection</span>
+    </div>
+  </div>
+</section>
+
+<!-- ══ MAIN ════════════════════════════════════════════════════════════════ -->
+<main>
+
+  <!-- Upload card -->
+  <section class="card upload-card">
+    <h3>📹 Upload Traffic Videos</h3>
+    <p>Select exactly <strong>4 videos</strong> representing North, South, West and East lanes.</p>
+
+    <form id="uploadForm">
+      <!-- Individual file inputs for each lane -->
+      <div class="lane-inputs">
+        {% for label, icon in lanes %}
+        <div class="lane-input-item">
+          <label class="lane-label">{{ icon }} {{ label }}</label>
+          <input type="file" accept="video/*" class="lane-file" data-lane="{{ loop.index0 }}" />
+          <span class="file-name" id="fname-{{ loop.index0 }}">No file chosen</span>
+        </div>
+        {% endfor %}
+      </div>
+
+      <button type="submit" id="runBtn" class="btn-primary" disabled>
+        ▶ Run Model
+      </button>
+    </form>
+
+    <!-- Status bar -->
+    <div id="statusBar" class="status-bar hidden">
+      <div class="spinner"></div>
+      <span id="statusText">Initialising…</span>
+    </div>
+  </section>
+
+  <!-- Video feeds grid -->
+  <section class="card" id="videoSection" style="display:none;">
+    <h3>🎥 Live Detection Feed</h3>
+    <p class="muted">Videos are processed one lane at a time. The active lane's feed streams below.</p>
+    <div class="video-grid">
+      {% for label, icon in lanes %}
+      <div class="video-item" id="vitem-{{ loop.index0 }}">
+        <div class="video-label">{{ icon }} {{ label }}</div>
+        <div class="video-wrap">
+          <img id="vfeed-{{ loop.index0 }}" class="video-feed" alt="{{ label }} feed" />
+          <div class="video-overlay" id="voverlay-{{ loop.index0 }}">Waiting…</div>
+        </div>
+        <div class="count-badge" id="count-{{ loop.index0 }}">–</div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- Results card -->
+  <section class="card result-card hidden" id="resultCard">
+    <h3>✅ Optimisation Results</h3>
+    <p>Recommended green-light durations based on detected vehicle density:</p>
+
+    <div class="result-grid">
+      {% for label, icon in lanes %}
+      <div class="result-item" id="res-{{ loop.index0 }}">
+        <div class="res-icon">{{ icon }}</div>
+        <div class="res-label">{{ label }}</div>
+        <div class="res-time" id="res-time-{{ loop.index0 }}">–</div>
+        <div class="res-unit">seconds</div>
+        <div class="progress-bar-wrap">
+          <div class="progress-bar" id="res-bar-{{ loop.index0 }}"></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="summary" id="summary"></div>
+    <button class="btn-secondary" onclick="resetUI()">↩ Upload New Videos</button>
+  </section>
+
+  <!-- Error card -->
+  <section class="card error-card hidden" id="errorCard">
+    <h3>❌ Error</h3>
+    <p id="errorMsg"></p>
+    <button class="btn-secondary" onclick="resetUI()">↩ Try Again</button>
+  </section>
+
+</main>
+
+<!-- ══ FOOTER ══════════════════════════════════════════════════════════════ -->
+<footer>
+  <p>Final Year Project &mdash; Smart Adaptive Traffic Management &mdash; SIH</p>
+  <p class="muted">Powered by YOLOv4 · OpenCV · Python Flask · Genetic Algorithm</p>
+</footer>
+
+<!-- ══ SCRIPT ══════════════════════════════════════════════════════════════ -->
+<script>
+const LANE_KEYS = ['north', 'south', 'west', 'east'];
+const N = 4;
+let selectedFiles = [null, null, null, null];
+let eventSource   = null;
+
+// ── File picking ────────────────────────────────────────────────────────────
+document.querySelectorAll('.lane-file').forEach(input => {
+  input.addEventListener('change', () => {
+    const idx = parseInt(input.dataset.lane);
+    selectedFiles[idx] = input.files[0] || null;
+    document.getElementById(`fname-${idx}`).textContent =
+      selectedFiles[idx] ? selectedFiles[idx].name : 'No file chosen';
+    updateRunBtn();
+  });
+});
+
+function updateRunBtn() {
+  const allChosen = selectedFiles.every(f => f !== null);
+  document.getElementById('runBtn').disabled = !allChosen;
+}
+
+// ── Form submit ─────────────────────────────────────────────────────────────
+document.getElementById('uploadForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (selectedFiles.some(f => f === null)) {
+    alert('Please choose a video for every lane.');
+    return;
+  }
+
+  const fd = new FormData();
+  selectedFiles.forEach(f => fd.append('videos', f));
+
+  setStatus('Uploading videos…');
+  showStatusBar();
+  document.getElementById('runBtn').disabled = true;
+
+  const res = await fetch('/upload', { method: 'POST', body: fd });
+  const data = await res.json();
+  if (data.error) { showError(data.error); return; }
+
+  document.getElementById('videoSection').style.display = '';
+  startSSE();
+});
+
+// ── SSE status updates ──────────────────────────────────────────────────────
+function startSSE() {
+  if (eventSource) eventSource.close();
+  eventSource = new EventSource('/status');
+
+  eventSource.onmessage = e => {
+    const d = JSON.parse(e.data);
+
+    if (d.status === 'processing') {
+      const v = d.current_video;
+      setStatus(`Processing lane ${v + 1}/4 – ${['North','South','West','East'][v]}…`);
+      activateLane(v);
+    }
+
+    if (d.status === 'done') {
+      setStatus('Done! Optimisation complete.');
+      hideStatusBar();
+      showResults(d.result, d.car_counts);
+      eventSource.close();
+    }
+
+    if (d.status === 'error') {
+      showError(d.error || 'Unknown error');
+      eventSource.close();
+    }
+  };
+}
+
+// ── Lane activation (start MJPEG stream) ────────────────────────────────────
+let activeIdx = -1;
+function activateLane(idx) {
+  if (idx === activeIdx) return;
+  activeIdx = idx;
+
+  for (let i = 0; i < N; i++) {
+    const item    = document.getElementById(`vitem-${i}`);
+    const overlay = document.getElementById(`voverlay-${i}`);
+    const feed    = document.getElementById(`vfeed-${i}`);
+
+    if (i === idx) {
+      item.classList.add('active');
+      overlay.style.display = 'none';
+      feed.src = `/video_feed/${i}?t=${Date.now()}`;
+    } else if (i < idx) {
+      item.classList.remove('active');
+      item.classList.add('done');
+      overlay.textContent = '✓ Done';
+      overlay.style.display = '';
+    } else {
+      item.classList.remove('active', 'done');
+      overlay.textContent = 'Waiting…';
+      overlay.style.display = '';
+      feed.src = '';
+    }
+  }
+}
+
+// ── Results ──────────────────────────────────────────────────────────────────
+function showResults(result, car_counts) {
+  document.getElementById('videoSection').style.display = 'none';
+
+  // Mark all lanes done
+  for (let i = 0; i < N; i++) {
+    document.getElementById(`count-${i}`).textContent =
+      `~${Math.round(car_counts[i] || 0)} vehicles (peak avg)`;
+  }
+
+  const vals = LANE_KEYS.map(k => result[k]);
+  const max  = Math.max(...vals);
+
+  LANE_KEYS.forEach((k, i) => {
+    document.getElementById(`res-time-${i}`).textContent = result[k];
+    const pct = max > 0 ? Math.round((result[k] / max) * 100) : 0;
+    document.getElementById(`res-bar-${i}`).style.width = `${pct}%`;
+  });
+
+  const total = vals.reduce((a, b) => a + b, 0);
+  document.getElementById('summary').innerHTML =
+    `Total cycle time allocated: <strong>${total}s</strong> &nbsp;|&nbsp; ` +
+    `Busiest lane: <strong>${LANE_KEYS[vals.indexOf(max)].charAt(0).toUpperCase() + LANE_KEYS[vals.indexOf(max)].slice(1)}</strong>`;
+
+  document.getElementById('resultCard').classList.remove('hidden');
+}
+
+// ── UI helpers ───────────────────────────────────────────────────────────────
+function setStatus(msg) { document.getElementById('statusText').textContent = msg; }
+function showStatusBar() { document.getElementById('statusBar').classList.remove('hidden'); }
+function hideStatusBar() { document.getElementById('statusBar').classList.add('hidden'); }
+
+function showError(msg) {
+  hideStatusBar();
+  document.getElementById('errorMsg').textContent = msg;
+  document.getElementById('errorCard').classList.remove('hidden');
+  document.getElementById('runBtn').disabled = false;
+}
+
+function resetUI() {
+  document.getElementById('resultCard').classList.add('hidden');
+  document.getElementById('errorCard').classList.add('hidden');
+  document.getElementById('videoSection').style.display = 'none';
+  hideStatusBar();
+  document.getElementById('runBtn').disabled = false;
+  selectedFiles = [null, null, null, null];
+  document.querySelectorAll('.lane-file').forEach(i => i.value = '');
+  document.querySelectorAll('.file-name').forEach(s => s.textContent = 'No file chosen');
+  for (let i = 0; i < N; i++) {
+    document.getElementById(`vfeed-${i}`).src = '';
+    document.getElementById(`vitem-${i}`).className = 'video-item';
+    document.getElementById(`voverlay-${i}`).textContent = 'Waiting…';
+    document.getElementById(`count-${i}`).textContent = '–';
+  }
+  activeIdx = -1;
+  updateRunBtn();
+}
+</script>
+</body>
+</html>
